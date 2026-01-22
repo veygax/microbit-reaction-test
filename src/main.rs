@@ -3,8 +3,9 @@
 
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_time::Duration;
-use microbit_bsp::*;
+use embassy_time::{Duration, Timer};
+use microbit_bsp::{embassy_nrf::rng::Rng, *};
+use rand_core::RngCore;
 use {defmt_rtt as _, panic_probe as _};
 
 #[embassy_executor::main]
@@ -15,10 +16,20 @@ async fn main(_spawner: Spawner) {
     let mut btn_a = board.btn_a;
     let mut btn_b = board.btn_b;
 
+    let mut rng = Rng::new_blocking(board.rng);
+
     display.set_brightness(display::Brightness::MAX);
-    display.scroll("Hello, World!").await;
-    defmt::info!("Application started, press buttons!");
+
+    defmt::info!("Application started.");
     loop {
+        let random_ms = (rng.next_u32() % 4000) + 1000;
+
+        defmt::info!("Pausing for {} ms", random_ms);
+
+        Timer::after(Duration::from_millis(random_ms as u64)).await;
+
+        defmt::info!("Resumed");
+
         match select(btn_a.wait_for_low(), btn_b.wait_for_low()).await {
             Either::First(_) => {
                 defmt::info!("A pressed");

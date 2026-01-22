@@ -650,6 +650,7 @@ dependencies = [
  "embassy-time",
  "microbit-bsp",
  "panic-probe",
+ "rand_core 0.9.5",
 ]
 
 [[package]]
