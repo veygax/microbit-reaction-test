@@ -1,75 +1,106 @@
-#![no_std]
 #![no_main]
+#![no_std]
 
-use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
-use embassy_time::{Duration, Timer};
-use microbit_bsp::{embassy_nrf::rng::Rng, *};
-use rand_core::RngCore;
-use {defmt_rtt as _, panic_probe as _};
+use defmt_rtt as _;
+use panic_halt as _;
 
-#[derive(PartialEq)]
-enum CTA {
-    A,
-    B,
+use core::cell::RefCell;
+use cortex_m::interrupt::Mutex;
+use cortex_m_rt::entry;
+
+use microbit::{
+    board::Board,
+    display::nonblocking::{Display, GreyscaleImage},
+    hal::{
+        clocks::Clocks,
+        rtc::{Rtc, RtcInterrupt},
+    },
+    pac::{self, RTC0, TIMER1, interrupt},
+};
+
+fn heart_image(inner_brightness: u8) -> GreyscaleImage {
+    let b = inner_brightness;
+    GreyscaleImage::new(&[
+        [0, 7, 0, 7, 0],
+        [7, b, 7, b, 7],
+        [7, b, b, b, 7],
+        [0, 7, b, 7, 0],
+        [0, 0, 7, 0, 0],
+    ])
 }
 
-#[embassy_executor::main]
-async fn main(_spawner: Spawner) {
-    let board = Microbit::default();
+// We use TIMER1 to drive the display, and RTC0 to update the animation.
+// We set the TIMER1 interrupt to a higher priority than RTC0.
 
-    let mut btn_a = board.btn_a;
-    let mut btn_b = board.btn_b;
-    let mut rng = Rng::new_blocking(board.rng);
+static DISPLAY: Mutex<RefCell<Option<Display<TIMER1>>>> = Mutex::new(RefCell::new(None));
+static ANIM_TIMER: Mutex<RefCell<Option<Rtc<RTC0>>>> = Mutex::new(RefCell::new(None));
 
-    defmt::info!("Application started.");
-    loop {
-        let random_ms = (rng.next_u32() % 4000) + 1000;
+#[entry]
+fn main() -> ! {
+    if let Some(mut board) = Board::take() {
+        // Starting the low-frequency clock (needed for RTC to work)
+        Clocks::new(board.CLOCK).start_lfclk();
 
-        let ans: CTA;
+        // RTC at 16Hz (32_768 / (2047 + 1))
+        // 62.5ms period
+        let mut rtc0 = Rtc::new(board.RTC0, 2047).unwrap();
+        rtc0.enable_event(RtcInterrupt::Tick);
+        rtc0.enable_interrupt(RtcInterrupt::Tick, None);
+        rtc0.enable_counter();
 
-        defmt::info!("Pausing for {} ms", random_ms);
+        // Create display
+        let display = Display::new(board.TIMER1, board.display_pins);
 
-        Timer::after(Duration::from_millis(random_ms as u64)).await;
-
-        defmt::info!("Resumed");
-
-        match rng.next_u32() % 2 {
-            0 => {
-                defmt::info!("CTA for A pushed");
-                ans = CTA::A;
-            }
-            1 => {
-                defmt::info!("CTA for B pushed");
-                ans = CTA::B;
-            }
-            _ => {
-                // unreachable: the maths has failed somehow
-                unreachable!()
-            }
-        }
-
-        match select(btn_a.wait_for_low(), btn_b.wait_for_low()).await {
-            Either::First(_) => {
-                defmt::info!("A pressed");
-                if ans == CTA::A {
-                    defmt::info!("Press was correct: A!");
-                    Timer::after(Duration::from_secs(1)).await;
-                } else {
-                    defmt::info!("Press was incorrect.");
-                    Timer::after(Duration::from_secs(1)).await;
-                }
-            }
-            Either::Second(_) => {
-                defmt::info!("B pressed");
-                if ans == CTA::B {
-                    defmt::info!("Press was correct: B!");
-                    Timer::after(Duration::from_secs(1)).await;
-                } else {
-                    defmt::info!("Press was incorrect.");
-                    Timer::after(Duration::from_secs(1)).await;
-                }
-            }
+        cortex_m::interrupt::free(move |cs| {
+            *DISPLAY.borrow(cs).borrow_mut() = Some(display);
+            *ANIM_TIMER.borrow(cs).borrow_mut() = Some(rtc0);
+        });
+        unsafe {
+            board.NVIC.set_priority(pac::Interrupt::RTC0, 64);
+            board.NVIC.set_priority(pac::Interrupt::TIMER1, 128);
+            pac::NVIC::unmask(pac::Interrupt::RTC0);
+            pac::NVIC::unmask(pac::Interrupt::TIMER1);
         }
     }
+
+    loop {
+        continue;
+    }
+}
+
+#[interrupt]
+fn TIMER1() {
+    cortex_m::interrupt::free(|cs| {
+        if let Some(display) = DISPLAY.borrow(cs).borrow_mut().as_mut() {
+            display.handle_display_event();
+        }
+    });
+}
+
+#[interrupt]
+unsafe fn RTC0() {
+    static mut STEP: u8 = 0;
+
+    cortex_m::interrupt::free(|cs| {
+        if let Some(rtc) = ANIM_TIMER.borrow(cs).borrow_mut().as_mut() {
+            rtc.reset_event(RtcInterrupt::Tick);
+        }
+    });
+
+    let inner_brightness = match *STEP {
+        0..=8 => 9 - *STEP,
+        9..=12 => 0,
+        _ => unreachable!(),
+    };
+
+    cortex_m::interrupt::free(|cs| {
+        if let Some(display) = DISPLAY.borrow(cs).borrow_mut().as_mut() {
+            display.show(&heart_image(inner_brightness));
+        }
+    });
+
+    *STEP += 1;
+    if *STEP == 13 {
+        *STEP = 0
+    };
 }
