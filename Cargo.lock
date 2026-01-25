@@ -647,6 +647,7 @@ dependencies = [
  "defmt-rtt",
  "embassy-executor",
  "embassy-futures",
+ "embassy-sync 0.6.2",
  "embassy-time",
  "microbit-bsp",
  "panic-probe",
