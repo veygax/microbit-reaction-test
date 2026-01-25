@@ -5,9 +5,11 @@ use defmt_rtt as _;
 use panic_halt as _;
 
 use cortex_m_rt::entry;
+use embedded_hal::delay::DelayNs;
 use embedded_hal::digital::InputPin;
 use microbit::board::Board;
 use microbit::display::nonblocking::{Display, GreyscaleImage};
+use microbit::hal::Delay;
 use microbit::hal::rng::Rng;
 
 #[derive(PartialEq)]
@@ -40,18 +42,20 @@ fn main() -> ! {
 
     let mut display = Display::new(board.TIMER1, board.display_pins);
     let mut rng = Rng::new(board.RNG);
+    let mut delay = Delay::new(board.SYST);
 
     loop {
+        delay.delay_ms(rng.random_u32() % 4000 + 1000);
         defmt::info!("Begin new loop");
 
-        let ans = match rng.random_u32() % 2 {
+        let cta = match rng.random_u32() % 2 {
             0 => {
-                defmt::info!("CTA for A pushed");
+                defmt::info!("CTA for A");
                 display.show(&LEFT_ARROW);
                 CTA::A
             }
             1 => {
-                defmt::info!("CTA for B pushed");
+                defmt::info!("CTA for B");
                 display.show(&RIGHT_ARROW);
                 CTA::B
             }
@@ -61,12 +65,17 @@ fn main() -> ! {
             }
         };
 
-        if board.buttons.button_a.is_low().unwrap() {
-            display.show(&LEFT_ARROW);
-        } else if board.buttons.button_b.is_low().unwrap() {
-            display.show(&RIGHT_ARROW);
-        }
+        loop {
+            display.handle_display_event();
 
-        display.handle_display_event();
+            if board.buttons.button_a.is_low().unwrap() {
+                defmt::info!("Button A pressed");
+                break;
+            }
+            if board.buttons.button_b.is_low().unwrap() {
+                defmt::info!("Button B pressed");
+                break;
+            }
+        }
     }
 }
