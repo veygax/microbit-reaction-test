@@ -12,7 +12,7 @@ use microbit::display::nonblocking::{Display, GreyscaleImage};
 use microbit::hal::Delay;
 use microbit::hal::rng::Rng;
 
-#[derive(PartialEq)]
+#[derive(PartialEq, defmt::Format)]
 enum CTA {
     A,
     B,
@@ -68,12 +68,23 @@ fn main() -> ! {
         loop {
             display.handle_display_event();
 
-            if board.buttons.button_a.is_low().unwrap() {
-                defmt::info!("Button A pressed");
+            let pressed = match (
+                board.buttons.button_a.is_low().unwrap(),
+                board.buttons.button_b.is_low().unwrap(),
+            ) {
+                (true, false) => CTA::A,
+                (false, true) => CTA::B,
+                _ => {
+                    // wait until you press
+                    continue;
+                }
+            };
+
+            if pressed == cta {
+                defmt::info!("Press was correct: {}", pressed);
                 break;
-            }
-            if board.buttons.button_b.is_low().unwrap() {
-                defmt::info!("Button B pressed");
+            } else {
+                defmt::info!("Press was incorrect");
                 break;
             }
         }
